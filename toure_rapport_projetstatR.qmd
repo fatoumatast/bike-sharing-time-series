@@ -1,0 +1,504 @@
+---
+title: "Projet Statistiques avec R: Modélisation et analyse des séries temporelles des locations de vélos en libre-service en France"
+author: "TOURE Fatoumata salihou"
+lang: fr
+format:
+  pdf:
+    toc: true
+    number-sections: true
+execute:
+  warning: false
+  message: false
+editor: visual
+---
+
+\newpage
+
+
+# Introduction
+
+Dans le cadre de ce projet, nous étudions l’évolution de l'utilisation de vélos en libre-service dans quatre grandes métropoles françaises : Paris, Lille, Lyon et Marseille, à partir de données de locations journalières couvrant les années 2024 et 2025.
+
+L’objectif est d’appliquer des méthodes de modélisation de séries temporelles afin d’analyser les comportements observés et de quantifier l’incertitude associée à leurs évolutions futures.
+
+Le travail s’articule en trois étapes principales. Dans un premier temps, les données sont restructurées afin de les rendre exploitables sous un format cohérent et unifié. Dans un second temps, une attention particulière est portée à la ville de Paris, pour laquelle un modèle de série temporelle est construit dans le but de produire des intervalles de prévision pour les sept premiers jours de l’année 2026. Ces intervalles sont obtenus par une approche empirique basée sur simulation. Enfin, une analyse comparative des quatre villes est réalisée afin d’étudier les différences de comportement, notamment en ce qui concerne la composante saisonnière.
+
+# Restructuration et exploration des données
+
+## Restructuration des données
+
+Après l’importation des deux jeux de données fournis, velos_nord.csv et velos_sud.csv, une première exploration a mis en évidence des différences dans leur structure.
+
+En particulier, les formats de dates diffèrent entre les deux fichiers : le fichier Nord utilise un format textuel ( 01_Jan_2024), tandis que le fichier Sud adopte un format numérique standard (2024/01/01). Une harmonisation des formats de dates a donc été effectuée afin d’obtenir une variable temporelle cohérente.
+
+Une fois cette étape réalisée, les deux jeux de données ont été fusionnés en un seul dataframe, nommé velos, permettant de regrouper l’ensemble des observations.
+
+Enfin, les données ont été transformées au format Tidy. Les colonnes correspondant aux différentes villes ont été restructurées en une variable catégorielle unique, de sorte que chaque ligne corresponde à une observation définie par une date, une ville et un nombre de locations. La variable « ville » est ainsi de nature qualitative, tandis que le nombre de locations constitue une variable quantitative.
+
+
+```{r}
+library(tidyverse)
+
+nord <- read.csv("velos_nord.csv")
+sud <- read.csv("velos_sud.csv")
+
+nord <- nord %>%
+  mutate(Date = dmy(gsub("_", " ", Date)))
+sud <- sud %>%
+  mutate(Date = ymd(Date))
+
+nord <- nord %>%
+  pivot_longer(
+    cols = -Date,
+    names_to = "ville",
+    values_to = "locations"
+  )
+sud <- sud %>%
+  pivot_longer(
+    cols = -Date,
+    names_to = "ville",
+    values_to = "locations"
+  )
+
+velos <- bind_rows(nord, sud)
+velos <- velos %>%
+  rename(date = Date)
+velos <- velos %>%
+  arrange(date, ville)
+
+apercu_velo <- head(velos)
+
+knitr::kable(apercu_velo, caption = "Aperçu des premières 
+             observations du jeu de données final")
+```
+
+
+
+
+
+```{r}
+# Vérification des valeurs aberrantes sur tout le dataset
+verif_aberrantes <-velos %>%
+  group_by(ville) %>%
+  summarise(
+    min = min(locations),
+    max = max(locations),
+    n_negatifs = sum(locations < 0),
+    n_na = sum(is.na(locations))
+  )
+
+
+
+knitr::kable(verif_aberrantes,
+             caption = "Vérification des valeurs aberrantes par ville")
+```
+
+L’inspection des données a également révélé une valeur manifestement aberrante pour la ville de Paris à la date du 14 juillet 2025, avec une valeur négative (-791 698), incohérente avec les ordres de grandeur observés dans la série.
+
+Afin de corriger cette anomalie, une interpolation linéaire locale a été mise en œuvre : la valeur a été remplacée par la moyenne des observations de la veille et du lendemain. Cette méthode est particulièrement adaptée dans ce contexte, car elle tient compte du niveau réel des locations autour de la date concernée, ce qui est pertinent notamment en présence de variations temporelles comme une saisonnalité annuelle ou hebdomadaire.
+
+
+
+```{r}
+
+paris <- velos %>%
+  filter(ville == "Paris") %>%
+  arrange(date)
+
+# Correction p  r interpolation locale 
+idx_paris <- which(paris$date == "2025-07-14")
+paris$locations[idx_paris] <- round(
+  (paris$locations[idx_paris - 1] + paris$locations[idx_paris + 1]) / 2
+)
+
+velos[velos$ville == "Paris", ] <- paris
+
+# Vérification
+
+verif_paris <- paris %>%
+  filter(date %in% c("2025-07-13", "2025-07-14", "2025-07-15"))
+knitr::kable(verif_paris,
+             caption = "Vérification de la correction de 
+             la valeur aberrante (Paris)")
+
+```
+
+La valeur corrigée est obtenue par interpolation locale :
+
+$$\hat{y}_{t} = \frac{y_{t-1} + y_{t+1}}{2}$$
+
+Dans notre cas :
+
+$$\frac{6916 + 8107}{2} = 7511.5 \approx 7512$$
+
+
+## Statistiques descriptives
+
+
+```{r}
+
+library(dplyr)
+
+stats <- velos %>%
+  group_by(ville) %>%
+  summarise(
+    Moyenne = mean(locations),
+    Mediane = median(locations),
+    Ecart_type = sd(locations),
+    Min = min(locations),
+    Max = max(locations)
+  )
+knitr::kable(stats, digits = 2, caption = "Statistiques descriptives 
+             par ville")
+
+ total <-velos %>%
+  group_by(date) %>%
+  summarise(total_journalier = sum(locations))
+```
+
+## Visualisation des séries
+
+Afin de compléter cette analyse, une représentation graphique des locations journalières a été réalisée pour chacune des villes étudiées.
+
+```{r}
+
+library(ggplot2)
+
+
+ggplot(velos, aes(x = date, y = locations, colour = ville)) +
+  geom_line(alpha = 0.7) +
+  facet_wrap(~ ville, scales = "free_y", ncol = 2) +
+  scale_x_date(date_breaks = "3 months", date_labels = "%b %Y") +
+  labs(
+    title = "Locations journalières de vélos en libre-service",
+    subtitle = "Quatre métropoles françaises — 2024 et 2025",
+    x = NULL,
+    y = "Nombre de locations"
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "none",
+    axis.text.x = element_text(angle = 30, hjust = 1)
+  )
+
+```
+
+On observe que Paris et Lille présentent une saisonnalité annuelle bien marquée : les locations augmentent en été et diminuent en hiver. Cette évolution est particulièrement visible à Paris, qui se distingue par une amplitude plus importante, avec des variations allant jusqu’à des niveaux nettement plus élevés que dans les autres villes.
+
+À Lyon et Marseille, la saisonnalité annuelle reste présente mais apparaît moins marquée visuellement. Les variations au cours de l’année existent, mais elles sont davantage mêlées à des fluctuations plus fréquentes.
+
+Par ailleurs, pour l’ensemble des villes, on observe des oscillations rapides qui traduisent une saisonnalité hebdomadaire, correspondant probablement à l’alternance entre les jours de semaine et les week-ends. Cet effet semble toutefois plus prononcé à Lyon et Marseille, où les variations à court terme sont particulièrement visibles.
+
+
+\newpage
+
+# Inférences et prévisions pour Paris
+
+## Choix du modèle
+
+
+Nous nous concentrons ici sur la série de Paris afin de la modéliser et de produire des prévisions pour les 7 premiers jours de 2026.
+
+Comme observé dans la partie précédente, la série de Paris présente une tendance saisonnière annuelle marquée ainsi que des oscillations hebdomadaires régulières. Ces caractéristiques suggèrent l'utilisation d'un modèle **SARIMA** qui capture explicitement la non-stationnarité et la saisonnalité en une seule étape, sans nécessiter de décomposition préalable.
+
+Nous commençons par analyser l'ACF et la PACF de la série 
+brute pour confirmer ce choix.
+
+
+
+
+```{r}
+
+y <- paris$locations
+
+acf(y, lag.max = 30, main = "ACF de la série brute")
+
+```
+L’analyse de la fonction d’autocorrélation (ACF) de la série brute met en évidence deux éléments essentiels.
+
+D’une part, on observe une décroissance très lente des autocorrélations : celles-ci restent élevées, autour de 0.6 à 0.8, sur un grand nombre de retards sans entrer dans les bandes de non-significativité. Ce comportement est caractéristique d’une série non stationnaire et suggère la nécessité d’une différenciation simple ($d = 1$).
+
+D’autre part, des pics marqués apparaissent aux retards multiples de 7 (lags 7, 14, 21, 28), avec des valeurs plus élevées que celles des retards voisins. Cela met en évidence une saisonnalité hebdomadaire, elle aussi non stationnaire, qui justifie l’introduction d’une différenciation saisonnière ($D = 1$, période $s = 7$).
+
+Afin de préciser la structure du modèle à retenir, on s’intéresse ensuite à la fonction d’auto-corrélation partielle.
+
+```{r}
+
+pacf(y, lag.max = 30, main = "PACF de la série brute")
+```
+
+L’analyse de la fonction d’auto-corrélation partielle (PACF) montre plusieurs pics significatifs aux retards 1, 3, 5, 6, 7 et 8, avant un lent retour dans les bandes de non-significativité. La présence de pics aux retards 7 et 8 confirme l’influence de la composante saisonnière mise en évidence précédemment.
+
+Ces observations orientent vers un modèle de type $\text{SARIMA}(p,1,q)(P,1,Q)_7$, intégrant à la fois une différenciation simple et une différenciation saisonnière de période 7. Afin de vérifier que ces transformations suffisent à rendre la série stationnaire, on étudie dans la suite la série différenciée.
+
+
+
+```{r}
+# Différenciation simple + saisonnière
+y_diff <- diff(diff(y, lag = 7), lag = 1)
+
+plot(y_diff, type = "l", main = "Série différenciée")
+acf(y_diff, lag.max = 30, main = "ACF après différenciation")
+pacf(y_diff, lag.max = 30, main = "PACF après différenciation")
+```
+
+
+
+
+Après différenciation simple ($d=1$) et saisonnière ($D=1$, $s=7$), la série oscille autour de zéro sans tendance apparente, elle est désormais stationnaire.
+
+L'ACF après différenciation présente deux caractéristiques clés :
+
+- Un pic significatif au **lag 7** (partie saisonnière) qui suggère $Q=1$ pour la partie MA saisonnière
+
+- Les autres barres rentrent rapidement dans les bandes
+
+La PACF présente des pics significatifs aux **lags 7 et 14** (multiples de 7) ainsi qu'aux lags 2 et 3 pour la partie non saisonnière.
+
+Ces éléments nous guident vers un modèle **SARIMA(p,1,q)(0,1,1)[7]** comme point de départ, avec $Q=1$ pour la partie saisonnière. Les ordres $p$ et $q$ de la partie non saisonnière seront déterminés par comparaison de l'AIC entre plusieurs modèles candidats.
+
+
+
+
+
+
+```{r}
+#| output: false
+
+ts_paris <- ts(y, frequency = 7)
+
+# Comparer plusieurs modèles SARIMA
+cat("SARIMA(0,1,0)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(0,1,0), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(1,1,0)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(1,1,0), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(0,1,1)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(0,1,1), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(1,1,1)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(1,1,1), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(2,1,1)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(2,1,1), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(1,1,2)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(1,1,2), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(2,1,2)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(2,1,2), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(3,1,2)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(3,1,2), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(2,1,3)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(2,1,3), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+cat("SARIMA(3,1,3)(0,1,1)[7]:", 
+    arima(ts_paris, order=c(3,1,3), seasonal=list(order=c(0,1,1), period=7))$aic, "\n")
+```
+\newpage
+
+Plusieurs modèles SARIMA ont été comparés sur la base du critère 
+AIC. Le tableau ci-dessous résume les résultats :
+
+| Modèle                    | AIC      |
+|---------------------------|----------|
+| SARIMA(0,1,0)(0,1,1)[7]   | 10153.44 |
+| SARIMA(1,1,0)(0,1,1)[7]   | 10142.01 |
+| SARIMA(0,1,1)(0,1,1)[7]   | 10136.05 |
+| SARIMA(1,1,1)(0,1,1)[7]   | 10104.07 |
+| SARIMA(2,1,1)(0,1,1)[7]   | 10105.18 |
+| SARIMA(1,1,2)(0,1,1)[7]   | 10105.21 |
+| SARIMA(2,1,2)(0,1,1)[7]   | **10089.78** |
+| SARIMA(3,1,2)(0,1,1)[7]   | 10109.18 |
+| SARIMA(2,1,3)(0,1,1)[7]   | 10108.96 |
+| SARIMA(3,1,3)(0,1,1)[7]   | 10103.79 |
+
+Le modèle **SARIMA(2,1,2)(0,1,1)[7]** est retenu avec l'AIC 
+le plus faible (10089.78).
+
+
+
+
+```{r}
+#| output: false
+
+modele_sarima <- arima(ts_paris, 
+                       order = c(2,1,2), 
+                       seasonal = list(order = c(0,1,1), period = 7))
+modele_sarima
+```
+
+Le modèle SARIMA(2,1,2)(0,1,1)[7] est ajusté sur la série 
+de Paris. Les coefficients estimés sont les suivants :
+
+| Paramètre | Valeur  |
+|-----------|---------|
+| ar1       | 1.7202  |
+| ar2       | -0.7236 |
+| ma1       | -1.9404 |
+| ma2       | 0.9440  |
+| sma1      | -0.9942 |
+| $\hat{\sigma}^2$ | 63642 |
+
+Afin de valider le modèle, nous analysons les résidus à 
+l'aide de l'ACF et du test de Ljung-Box.
+
+
+```{r}
+# Validation
+acf(modele_sarima$residuals, lag.max = 20, 
+    main = "ACF des résidus du SARIMA(2,1,2)(0,1,1)[7]")
+```
+
+
+L'ACF des résidus du SARIMA(2,1,2)(0,1,1)[7] montre que toutes les barres sont contenues dans les bandes de non-significativité. Les résidus ne présentent plus aucune structure autocorrélée.
+
+
+```{r}
+
+Box.test(modele_sarima$residuals, lag = 10, type = "Ljung-Box")
+```
+
+Le test de Ljung-Box confirme ce résultat avec une p-value de 0.35, bien supérieure au seuil de 5%. On ne rejette donc pas l'hypothèse de bruit blanc. Ainsi, les résidus sont validés comme bruit blanc, ce qui confirme que le modèle SARIMA(2,1,2)(0,1,1)[7] capture bien toute la structure de la série de Paris.
+
+
+
+
+## Prévisions pour les 7 premiers jours de 2026
+
+Afin de construire les intervalles de prévision empiriques à 90%, nous procédons par simulation de Monte Carlo. 
+
+Le principe est le suivant : on simule 10 000 trajectoires futures du résidu à partir du modèle SARIMA(2,1,2)(0,1,1)[7] estimé. 
+
+La simulation des trajectoires futures d'un modèle SARIMA nécessite de propager correctement les termes AR, MA et saisonniers sur plusieurs horizons, ce qui est complexe à implémenter manuellement. Nous utilisons pour cela la fonction simulate du package forecast qui gère cette propagation de manière fiable, tout en conservant notre approche empirique : 10 000 trajectoires sont simulées et les intervalles sont construits comme les quantiles à 5% et 95% de ces simulations.
+
+On obtient ainsi 10 000 scénarios possibles pour chacun des 7 premiers jours de 2026. Les bornes de l'intervalle à 90% sont les quantiles à 5% et 95% de ces 10 000 valeurs.
+
+
+
+```{r}
+
+library(forecast)
+
+# Convertir en objet forecast
+modele_sarima2 <- Arima(ts_paris, 
+                        order = c(2,1,2), 
+                        seasonal = list(order = c(0,1,1), period = 7))
+
+# Simulation de 10000 trajectoires
+set.seed(42)
+N_sim <- 10000
+simulations <- matrix(NA, nrow = N_sim, ncol = 7)
+
+for (i in 1:N_sim) {
+  simulations[i,] <- simulate(modele_sarima2, nsim = 7, future = TRUE)
+}
+
+# Intervalles à 90%
+borne_inf <- apply(simulations, 2, quantile, 0.05)
+borne_sup <- apply(simulations, 2, quantile, 0.95)
+mediane   <- apply(simulations, 2, median)
+
+dates_futures <- seq(max(paris$date) + 1, by = "day", length.out = 7)
+
+df_prev <- data.frame(
+  date      = as.Date(dates_futures),
+  mediane   = as.numeric(mediane),
+  borne_inf = as.numeric(borne_inf),
+  borne_sup = as.numeric(borne_sup)
+)
+
+obs_fin <- paris %>% filter(date >= as.Date("2025-12-20"))
+
+
+
+ggplot() +
+  geom_line(data = obs_fin,
+            aes(x = date, y = locations),
+            colour = "black", linewidth = 0.6) +
+  geom_ribbon(data = df_prev,
+              aes(x = date, ymin = borne_inf, ymax = borne_sup),
+              fill = "gray70", alpha = 0.3) +
+  geom_line(data = df_prev,
+            aes(x = date, y = mediane),
+            colour = "steelblue", linewidth = 1) +
+  geom_point(data = df_prev,
+             aes(x = date, y = mediane),
+             colour = "#FF6B9D", size = 4) +
+  geom_vline(xintercept = as.Date("2026-01-01"),
+             linetype = "dashed", colour = "green") +
+  labs(
+    title    = "Paris — Prévisions pour les 7 premiers jours de 2026",
+    subtitle = "Intervalle de prévision empirique à 90% (10 000 simulations)",
+    x        = NULL,
+    y        = "Nombre de locations"
+  ) +
+  theme_bw()
+```
+
+
+Le graphique superpose les dernières observations de décembre 2025 (courbe noire) et les prévisions pour les 7 premiers jours de 2026 (courbe bleue). La ligne pointillée verticale marque la frontière entre observations et prévisions.
+
+Les prévisions reproduisent assez fidèlement la saisonnalité hebdomadaire : les locations attendues sont plus élevées en début de semaine (1er et 2 janvier, autour de 4500-4600) puis chutent nettement le week-end (3 et 4 janvier, autour de 3200), avant de remonter en semaine. Ce schéma est cohérent avec le comportement observé sur l'ensemble de la série.
+
+La zone grisée correspond à l’intervalle de prévision empirique à 90 %, obtenu par simulation de Monte Carlo sur 10 000 trajectoires. Cet intervalle met en évidence une incertitude légèrement croissante au fil de l’horizon de prévision, plus l’échéance est éloignée, plus la variabilité des prévisions augmente.
+
+
+# Composante saisonnière pour chaque ville 
+
+Nous analysons finalement la composante saisonnière hebdomadaire des quatre villes afin de déterminer si elles partagent le même comportement. Pour chaque ville, nous appliquons une décomposition additive de la série afin d’extraire le profil saisonnier, c’est-à-dire les sept valeurs représentant l’effet moyen de chaque jour de la semaine sur le nombre de locations.
+
+Ces profils sont ensuite superposés sur un même graphique pour 
+faciliter la comparaison.
+
+
+
+
+```{r}
+# Décomposition pour chaque ville
+extraire_saison <- function(ville_nom) {
+  x <- velos %>%
+    filter(ville == ville_nom) %>%
+    arrange(date) %>%
+    pull(locations)
+  
+  ts_x  <- ts(x, frequency = 7)
+  decomp_x <- decompose(ts_x, type = "additive")
+  
+  data.frame(
+    jour  = 1:7,
+    saison = as.numeric(decomp_x$seasonal[1:7]),
+    ville  = ville_nom
+  )
+}
+df_saison <- bind_rows(
+  extraire_saison("Paris"),
+  extraire_saison("Lille"),
+  extraire_saison("Lyon"),
+  extraire_saison("Marseille")
+)
+# Nommer les jours de la semaine
+# J1 = lundi (1er janvier 2024 était un lundi)
+jours <- c("Lundi", "Mardi", "Mercredi", "Jeudi",
+           "Vendredi", "Samedi", "Dimanche")
+df_saison$jour_label <- factor(jours[df_saison$jour], levels = jours)
+
+ggplot(df_saison, aes(x = jour_label, y = saison, colour = ville, 
+                      group = ville)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "gray50") +
+  labs(
+    title  = "Composante saisonnière hebdomadaire par ville",
+    x      = "Jour de la semaine",
+    y      = "Effet saisonnier (nombre de locations)",
+    colour = "Ville"
+  ) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+
+
+Le graphique met en évidence des profils saisonniers hebdomadaires contrastés selon les villes.
+
+Paris, Lille et Lyon présentent un comportement similaire : les locations sont plus élevées en semaine (du lundi au vendredi) et diminuent nettement le week-end. Ce profil suggère un usage principalement utilitaire des vélos, probablement lié aux trajets domicile-travail. Paris présente l’amplitude la plus marquée (environ 1100 locations d’écart entre semaine et week-end), suivie de Lyon (environ 800) puis de Lille (environ 570).
+
+Marseille se distingue nettement des autres villes. Son profil est inversé : les locations sont plus faibles en semaine et augmentent le week-end. Cela indique un usage davantage orienté vers les loisirs et les activités de détente. Ce comportement peut s’expliquer par un cadre de vie et un climat favorables aux activités de plein air, notamment durant le week-end.
+
+On en conclut que la composante saisonnière hebdomadaire n’est pas homogène entre les villes étudiées.
+
